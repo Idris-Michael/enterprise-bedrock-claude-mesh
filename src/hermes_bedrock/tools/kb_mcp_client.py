@@ -117,7 +117,10 @@ def boto3_retrieve(query: str, kb_id: str, k: int = 3, client: Any = None) -> li
     if client is None:
         import boto3
 
-        client = boto3.Session().client("bedrock-agent-runtime")
+        client = boto3.Session(
+            profile_name=os.environ.get("AWS_PROFILE") or None,
+            region_name=os.environ.get("AWS_REGION") or None,
+        ).client("bedrock-agent-runtime")
     try:
         resp = client.retrieve(
             knowledgeBaseId=kb_id,

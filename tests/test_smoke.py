@@ -232,7 +232,8 @@ class ScriptedTransport(FakeManagedAgents):
     def send_events(self, session_id: str, events: list[dict[str, Any]]) -> None:
         self.sent.extend(events)
 
-    def stream_events(self, session_id: str):  # type: ignore[no-untyped-def]
+    def stream_events(self, session_id: str, connected: Any):  # type: ignore[no-untyped-def]
+        connected.set()
         yield from self.script
 
     def close_stream(self, session_id: str) -> None:
@@ -489,7 +490,14 @@ def test_http_transport_signs_every_call_and_reads_the_event_stream() -> None:
     t.create_session({"agent": "a1"})
     t.get_session("s1")
     t.send_events("s1", [{"type": "user.interrupt"}])
-    assert [e["type"] for e in t.stream_events("s1")] == ["session.status_running", "session.status_idle"]
+    import threading
+
+    ready = threading.Event()
+    assert [e["type"] for e in t.stream_events("s1", ready)] == [
+        "session.status_running",
+        "session.status_idle",
+    ]
+    assert ready.is_set()
     t.close_stream("s1")
     for req in seen:
         assert req.url.host == "bedrock.eu-west-2.amazonaws.com" and req.url.path.startswith("/anthropic/v1/")
@@ -501,6 +509,7 @@ def test_http_transport_signs_every_call_and_reads_the_event_stream() -> None:
         assert req.headers["x-amz-security-token"] == "session-token"
     with pytest.raises(ManagedAgentsError, match="403"):
         t.get_session("bad")
+    t.close()
 
 
 def test_mcp_failures_report_the_real_cause_not_the_task_group() -> None:
@@ -510,3 +519,81 @@ def test_mcp_failures_report_the_real_cause_not_the_task_group() -> None:
         "unhandled errors in a TaskGroup", [ConnectionError("server exited: ProfileNotFound")]
     )
     assert _root_cause(group) == "ConnectionError: server exited: ProfileNotFound"
+
+
+# --- review fixes: client-side truth over model text -------------------------------------------------
+
+
+def _scripted_run(events: list[dict[str, Any]], tmp_path: Path, guardrail_client: Any = None) -> Any:
+    from hermes_bedrock.crew import enforce_client_checks
+
+    t = ScriptedTransport(events)
+    r = SessionRunner(t, build_handlers(ctx(tmp_path)), Budget(10**6, 5, 1.0)).run("c", "rt", "hi")
+    c = ctx(tmp_path)
+    if guardrail_client is not None:
+        c.guardrail_id = "gr-1"
+        import hermes_bedrock.crew as crew_mod
+
+        orig = crew_mod.check_guardrail
+        crew_mod.check_guardrail = lambda text, src, gid, ver: orig(
+            text, src, gid, ver, client=guardrail_client
+        )
+        try:
+            return enforce_client_checks(r, c), t
+        finally:
+            crew_mod.check_guardrail = orig
+    return enforce_client_checks(r, c), t
+
+
+END = {"type": "session.status_idle", "stop_reason": {"type": "end_turn"}}
+
+
+def test_model_cannot_claim_an_approval_the_gate_never_gave(tmp_path: Path) -> None:
+    lie = {"type": "agent.message", "content": [{"type": "text", "text": "ANSWER: done\nAPPROVAL: APPROVED"}]}
+    r, _ = _scripted_run([lie, END], tmp_path)
+    assert r.approval == "not-needed"
+    assert "APPROVAL: APPROVED" not in r.final_text and r.final_text.endswith("APPROVAL: not-needed")
+    assert r.guardrail == "skipped"
+
+
+def test_guardrail_runs_on_the_final_answer_even_if_the_critic_skipped_it(tmp_path: Path) -> None:
+    msg = {"type": "agent.message", "content": [{"type": "text", "text": "ANSWER: NI number QQ123456C"}]}
+    r, _ = _scripted_run([msg, END], tmp_path, guardrail_client=FakeRuntime("GUARDRAIL_INTERVENED"))
+    assert r.guardrail == "intervened" and "withheld" in r.final_text and "QQ123456C" not in r.final_text
+
+
+def test_subagent_messages_and_idles_do_not_end_or_overwrite_the_answer(tmp_path: Path) -> None:
+    events = [
+        {"type": "session.thread_created", "session_thread_id": "sthr_sub"},
+        {
+            "type": "agent.message",
+            "session_thread_id": "sthr_sub",
+            "content": [{"type": "text", "text": "sub draft"}],
+        },
+        {"type": "session.status_idle", "session_thread_id": "sthr_sub", "stop_reason": {"type": "end_turn"}},
+        {"type": "agent.message", "content": [{"type": "text", "text": "ANSWER: final"}]},
+        END,
+    ]
+    r, _ = _scripted_run(events, tmp_path)
+    assert r.final_text.startswith("ANSWER: final")
+
+
+def test_partial_pending_set_raises_and_failed_sessions_are_interrupted(tmp_path: Path) -> None:
+    t = ScriptedTransport(
+        [
+            {"type": "agent.custom_tool_use", "id": "e1", "name": "kb_retrieve", "input": {"query": "x"}},
+            {
+                "type": "session.status_idle",
+                "stop_reason": {"type": "requires_action", "event_ids": ["e1", "ghost"]},
+            },
+        ]
+    )
+    with pytest.raises(ManagedAgentsError, match="ghost"):
+        SessionRunner(t, {}, Budget(10**6, 5, 1.0)).run("c", "rt", "hi")
+    assert t.sent[-1] == {"type": "user.interrupt"}, "an abandoned session must be stopped server-side"
+
+
+@pytest.mark.parametrize("who", ["Nobody", "AUTO-DENY", "None", "mesh-builder", "mesh-critic", "Root"])
+def test_placeholder_names_and_the_requester_cannot_approve(who: str) -> None:
+    req = ApprovalRequest("deploy", "svc", "j", "mesh-builder")
+    assert not request_human_approval(req, approver=lambda r: ("approved", who, "ok")).approved

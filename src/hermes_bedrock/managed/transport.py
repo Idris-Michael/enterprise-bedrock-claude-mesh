@@ -8,8 +8,10 @@ credentials, so static IAM-user keys are refused here with a clear message inste
 from __future__ import annotations
 
 import json
+import threading
 from collections.abc import Iterator
 from typing import Any, Protocol
+from urllib.parse import urlencode
 
 import httpx
 
@@ -28,7 +30,7 @@ class Transport(Protocol):
     def create_session(self, body: dict[str, Any]) -> dict[str, Any]: ...
     def get_session(self, session_id: str) -> dict[str, Any]: ...
     def send_events(self, session_id: str, events: list[dict[str, Any]]) -> None: ...
-    def stream_events(self, session_id: str) -> Iterator[dict[str, Any]]: ...
+    def stream_events(self, session_id: str, connected: threading.Event) -> Iterator[dict[str, Any]]: ...
     def close_stream(self, session_id: str) -> None: ...
 
 
@@ -43,8 +45,8 @@ def parse_sse(lines: Iterator[str]) -> Iterator[dict[str, Any]]:
             data = []
             if payload and payload != "[DONE]":
                 yield json.loads(payload)
-    if data:
-        yield json.loads("\n".join(data))
+    if data and (payload := "\n".join(data)) != "[DONE]":
+        yield json.loads(payload)
 
 
 class HttpTransport:
@@ -71,7 +73,7 @@ class HttpTransport:
             )
         self._creds = creds
         self._http = http or httpx.Client(timeout=timeout)
-        self._closed: set[str] = set()
+        self._streams: dict[str, httpx.Response] = {}
 
     def _signed_headers(self, method: str, url: str, body: bytes | None) -> dict[str, str]:
         from botocore.auth import SigV4Auth
@@ -102,7 +104,7 @@ class HttpTransport:
         out: list[dict[str, Any]] = []
         page: str | None = None
         while True:
-            data = self._call("GET", "/agents" + (f"?page={page}" if page else ""))
+            data = self._call("GET", "/agents" + (f"?{urlencode({'page': page})}" if page else ""))
             out.extend(data.get("data", []))
             page = data.get("next_page")
             if not page:
@@ -117,17 +119,29 @@ class HttpTransport:
     def send_events(self, session_id: str, events: list[dict[str, Any]]) -> None:
         self._call("POST", f"/sessions/{session_id}/events", {"events": events})
 
-    def stream_events(self, session_id: str) -> Iterator[dict[str, Any]]:
+    def stream_events(self, session_id: str, connected: threading.Event) -> Iterator[dict[str, Any]]:
         url = f"{self.base}/sessions/{session_id}/events/stream"
         headers = self._signed_headers("GET", url, None) | {"accept": "text/event-stream"}
         with self._http.stream("GET", url, headers=headers, timeout=httpx.Timeout(30.0, read=None)) as resp:
             if resp.status_code >= 400:
                 resp.read()
                 raise ManagedAgentsError(f"stream -> {resp.status_code}: {resp.text[:500]}")
-            for event in parse_sse(resp.iter_lines()):
-                yield event
-                if session_id in self._closed:
-                    return
+            self._streams[session_id] = resp
+            connected.set()
+            try:
+                yield from parse_sse(resp.iter_lines())
+            except httpx.StreamClosed:
+                return  # close_stream() closed it on purpose
+            finally:
+                self._streams.pop(session_id, None)
 
     def close_stream(self, session_id: str) -> None:
-        self._closed.add(session_id)
+        """Close the HTTP response so the reader thread unblocks now, not at the next event."""
+        resp = self._streams.pop(session_id, None)
+        if resp is not None:
+            resp.close()
+
+    def close(self) -> None:
+        for sid in list(self._streams):
+            self.close_stream(sid)
+        self._http.close()

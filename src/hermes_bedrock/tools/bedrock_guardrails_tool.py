@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -27,7 +28,10 @@ def check_guardrail(
     if client is None:
         import boto3
 
-        client = boto3.Session().client("bedrock-runtime")
+        client = boto3.Session(
+            profile_name=os.environ.get("AWS_PROFILE") or None,
+            region_name=os.environ.get("AWS_REGION") or None,
+        ).client("bedrock-runtime")
     resp = client.apply_guardrail(
         guardrailIdentifier=guardrail_id,
         guardrailVersion=guardrail_version,

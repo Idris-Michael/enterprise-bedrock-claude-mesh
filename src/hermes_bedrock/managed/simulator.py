@@ -13,6 +13,7 @@ import itertools
 import json
 import queue
 import re
+import threading
 from collections.abc import Generator, Iterator
 from typing import Any
 
@@ -105,8 +106,9 @@ class FakeManagedAgents:
     def get_session(self, session_id: str) -> dict[str, Any]:
         return {"id": session_id}
 
-    def stream_events(self, session_id: str) -> Iterator[dict[str, Any]]:
+    def stream_events(self, session_id: str, connected: threading.Event) -> Iterator[dict[str, Any]]:
         q: queue.Queue[dict[str, Any] | None] = self.sessions[session_id]["q"]
+        connected.set()
         while (ev := q.get()) is not None:
             yield ev
 

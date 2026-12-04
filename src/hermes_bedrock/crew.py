@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -102,7 +103,32 @@ def run_question(
     ctx: ToolContext,
 ) -> RunResult:
     runner = SessionRunner(transport, build_handlers(ctx), make_budget(cfg))
-    return runner.run(agent_ids["coordinator"], cfg.runtime_arn or "offline-runtime", render_task(question))
+    result = runner.run(agent_ids["coordinator"], cfg.runtime_arn or "offline-runtime", render_task(question))
+    return enforce_client_checks(result, ctx)
+
+
+def enforce_client_checks(result: RunResult, ctx: ToolContext) -> RunResult:
+    """Never trust the model's own APPROVAL/guardrail claims.
+
+    * APPROVAL is rewritten from what the approval gate actually returned in this session.
+    * The guardrail runs on the final answer here, whether or not the critic called it.
+    """
+    gate = [
+        json.loads(c.output)["status"]
+        for c in result.tool_calls
+        if c.name == "propose_change" and not c.is_error
+    ]
+    result.approval = gate[-1] if gate else "not-needed"
+    text = re.sub(r"^APPROVAL:.*$", "", result.final_text, flags=re.M).rstrip()
+    if result.final_text:
+        result.final_text = f"{text}\nAPPROVAL: {result.approval}"
+        check = check_guardrail(result.final_text, "OUTPUT", ctx.guardrail_id, ctx.guardrail_version)
+        result.guardrail = check.status
+        if check.status == "intervened":
+            result.final_text = (
+                f"ANSWER: withheld by the Bedrock guardrail ({check.detail})\nAPPROVAL: {result.approval}"
+            )
+    return result
 
 
 def context_from_env(retriever: Retriever, approver: Approver | None = None) -> ToolContext:

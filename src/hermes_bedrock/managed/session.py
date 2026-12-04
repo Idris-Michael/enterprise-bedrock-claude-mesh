@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import queue
 import threading
-import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
@@ -79,6 +78,8 @@ class RunResult:
     usage_events: int = 0
     budget: Budget | None = None
     error: str | None = None
+    approval: str = ""  # set by the client from the approval gate, never from model text
+    guardrail: str = ""  # passed | intervened | skipped, from the client's own check
 
 
 def _text_of(event: dict[str, Any]) -> str:
@@ -93,19 +94,29 @@ class SessionRunner:
         handlers: dict[str, ToolHandler],
         budget: Budget,
         idle_timeout_s: float = 600.0,
+        connect_timeout_s: float = 30.0,
     ) -> None:
         self.transport = transport
         self.handlers = handlers
         self.budget = budget
+        # Measured from the last event, not including time spent in tool handlers (a human approval
+        # can take longer than this); queue.get only starts timing once the handler has returned.
         self.idle_timeout_s = idle_timeout_s
+        self.connect_timeout_s = connect_timeout_s
 
-    def _pump(self, session_id: str, out: queue.Queue[dict[str, Any] | BaseException | None]) -> None:
+    def _pump(
+        self,
+        session_id: str,
+        out: queue.Queue[dict[str, Any] | BaseException | None],
+        connected: threading.Event,
+    ) -> None:
         try:
-            for event in self.transport.stream_events(session_id):
+            for event in self.transport.stream_events(session_id, connected):
                 out.put(event)
         except BaseException as exc:  # surfaced to the caller thread, never swallowed
             out.put(exc)
         finally:
+            connected.set()  # unblock run() if the stream failed before connecting
             out.put(None)
 
     def run(self, coordinator_id: str, environment_id: str, user_text: str) -> RunResult:
@@ -113,46 +124,70 @@ class SessionRunner:
         sid = str(session["id"])
         result = RunResult(session_id=sid, final_text="", stop_reason="", budget=self.budget)
         events: queue.Queue[dict[str, Any] | BaseException | None] = queue.Queue()
-        pump = threading.Thread(target=self._pump, args=(sid, events), daemon=True)
+        connected = threading.Event()
+        pump = threading.Thread(target=self._pump, args=(sid, events, connected), daemon=True)
         pump.start()
-        self.transport.send_events(
-            sid, [{"type": "user.message", "content": [{"type": "text", "text": user_text}]}]
-        )
         pending: dict[str, dict[str, Any]] = {}
-        deadline = time.monotonic() + self.idle_timeout_s
+        subagent_threads: set[str] = set()
+        finished = False
         try:
-            while True:
+            # Send the user turn only once the stream is attached, so no early event can be missed.
+            if not connected.wait(self.connect_timeout_s):
+                raise ManagedAgentsError(f"session {sid}: event stream did not connect")
+            self.transport.send_events(
+                sid, [{"type": "user.message", "content": [{"type": "text", "text": user_text}]}]
+            )
+            while not finished:
                 try:
-                    item = events.get(timeout=max(0.1, deadline - time.monotonic()))
+                    item = events.get(timeout=self.idle_timeout_s)
                 except queue.Empty as exc:
                     raise ManagedAgentsError(f"session {sid}: no event for {self.idle_timeout_s}s") from exc
                 if item is None:
                     raise ManagedAgentsError(f"session {sid}: stream closed before the session finished")
                 if isinstance(item, BaseException):
                     raise ManagedAgentsError(f"session {sid}: stream failed: {item}") from item
-                deadline = time.monotonic() + self.idle_timeout_s
-                if self._handle(item, sid, pending, result):
-                    break
+                finished = self._handle(item, sid, pending, subagent_threads, result)
         except BudgetExceededError as exc:
-            self.transport.send_events(sid, [{"type": "user.interrupt"}])
             result.stop_reason, result.error = "budget_exceeded", str(exc)
         finally:
+            if not finished:
+                self._interrupt(sid, result)
             self.transport.close_stream(sid)
         return result
 
+    def _interrupt(self, sid: str, result: RunResult) -> None:
+        """Stop a session we are abandoning so it does not keep running (and billing) server-side."""
+        try:
+            self.transport.send_events(sid, [{"type": "user.interrupt"}])
+        except Exception as exc:  # the original failure is already propagating; record this one too
+            result.error = f"{result.error or ''} (interrupt also failed: {exc})".strip()
+
+    @staticmethod
+    def _thread_of(ev: dict[str, Any]) -> str | None:
+        thread = ev.get("session_thread_id") or (ev.get("thread") or {}).get("id")
+        return str(thread) if thread else None
+
     def _handle(
-        self, ev: dict[str, Any], sid: str, pending: dict[str, dict[str, Any]], result: RunResult
+        self,
+        ev: dict[str, Any],
+        sid: str,
+        pending: dict[str, dict[str, Any]],
+        subagent_threads: set[str],
+        result: RunResult,
     ) -> bool:
         """Process one event; True when the session is finished."""
         kind = ev.get("type", "")
+        from_subagent = self._thread_of(ev) in subagent_threads
         if kind == "agent.message":
             text = _text_of(ev)
-            if text:
+            if text and not from_subagent:
                 result.final_text = text  # the coordinator's last message is the answer
         elif kind == "agent.custom_tool_use":
             pending[str(ev["id"])] = ev
         elif kind == "session.thread_created":
             result.threads_created += 1
+            if thread := self._thread_of(ev):
+                subagent_threads.add(thread)
         elif kind == "span.model_request_end":
             usage = ev.get("model_usage") or {}
             if usage:
@@ -170,14 +205,20 @@ class SessionRunner:
             stop = ev.get("stop_reason") or {}
             stop_type = stop.get("type", "end_turn")
             if stop_type != "requires_action":
+                if from_subagent:
+                    return False  # a subagent finished its thread; the coordinator carries on
                 result.stop_reason = stop_type
                 return True
-            self._run_tools(sid, [pending.pop(i) for i in stop.get("event_ids", []) if i in pending], result)
+            wanted = [str(i) for i in stop.get("event_ids", [])]
+            unseen = [i for i in wanted if i not in pending]
+            if not wanted or unseen:
+                raise ManagedAgentsError(
+                    f"session {sid} is waiting on actions this client never saw: {unseen}"
+                )
+            self._run_tools(sid, [pending.pop(i) for i in wanted], result)
         return False
 
     def _run_tools(self, sid: str, calls: list[dict[str, Any]], result: RunResult) -> None:
-        if not calls:
-            raise ManagedAgentsError(f"session {sid} is waiting on actions this client never saw")
         self.budget.tool_rounds += 1
         self.budget.check()
         replies = []

@@ -53,7 +53,7 @@ def provision(
     """Returns (role -> agent id, human-readable actions)."""
     registry = _load(registry_path)
     by_name = None
-    if not registry:
+    if any(role not in registry for role in (*SUBAGENT_ROLES, "coordinator")):
         by_name = {str(a.get("name")): str(a["id"]) for a in transport.list_agents() if "id" in a}
     actions: list[str] = []
     draft = build_run_manifest(cfg)
@@ -64,5 +64,7 @@ def provision(
     coordinator_body = build_run_manifest(cfg, ids | {"coordinator": "pending"})["coordinator"]
     ids["coordinator"] = _ensure("coordinator", coordinator_body, transport, registry, by_name, actions)
     registry_path.parent.mkdir(parents=True, exist_ok=True)
-    registry_path.write_text(json.dumps(registry, indent=2), encoding="utf-8")
+    tmp = registry_path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(registry, indent=2), encoding="utf-8")
+    tmp.replace(registry_path)  # atomic: a crash never leaves a half-written registry
     return ids, actions

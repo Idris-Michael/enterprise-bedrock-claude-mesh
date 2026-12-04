@@ -107,6 +107,8 @@ def main() -> int:
     )
     rows, failed = [], 0
     for case in cases:
+        who = case.get("approver")
+        ctx.approver = (lambda req, w=who: ("approved", w, "eval: named approver")) if who else deny_all
         result = run_question(case["question"], cfg, transport, ids, ctx)
         fails = check(case, result)
         failed += bool(fails)

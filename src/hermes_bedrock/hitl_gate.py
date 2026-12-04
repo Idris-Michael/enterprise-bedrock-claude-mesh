@@ -75,6 +75,16 @@ class ApprovalLog:
             fh.write(json.dumps({"kind": kind, **record}) + "\n")
 
 
+_NOT_A_PERSON = {"", "none", "nobody", "auto-deny", "system", "admin", "root", "agent", "bot"}
+
+
+def is_named_human(who: str, requested_by: str) -> bool:
+    name = who.strip().casefold()
+    return (
+        name not in _NOT_A_PERSON and name != requested_by.strip().casefold() and not name.startswith("mesh-")
+    )
+
+
 def request_human_approval(
     req: ApprovalRequest, approver: Approver | None = None, log: ApprovalLog | None = None
 ) -> ApprovalDecision:
@@ -83,8 +93,8 @@ def request_human_approval(
     if log:
         log.append("request", asdict(req))
     decision, who, reason = approver(req)
-    if decision == "approved" and who.strip() in {"", "auto-deny", "nobody"}:
-        decision, reason = "rejected", "approval needs a named person"
+    if decision == "approved" and not is_named_human(who, req.requested_by):
+        decision, reason = "rejected", "approval needs a named person other than the requester"
     result = ApprovalDecision(req.request_id, decision, who, reason, datetime.now(UTC).isoformat())
     if log:
         log.append("decision", asdict(result))

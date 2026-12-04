@@ -1,0 +1,48 @@
+# Custom tool contracts (sent as {"type": "custom", ...} on the agent) and the user-turn template.
+
+tools:
+  kb_retrieve:
+    mutating: false
+    description: Search the shared Northwind Bedrock Knowledge Base. Returns passages with source ids.
+    input_schema:
+      type: object
+      properties:
+        query: {type: string, description: Focused natural-language search query}
+        k: {type: integer, minimum: 1, maximum: 5, description: Number of passages}
+      required: [query]
+  guardrail_check:
+    mutating: false
+    description: Run the Bedrock guardrail on draft text. Returns passed, intervened or skipped.
+    input_schema:
+      type: object
+      properties:
+        text: {type: string}
+      required: [text]
+  propose_change:
+    mutating: true
+    description: >-
+      Propose a state-changing action (IAM/config change, deployment, deletion, outbound message,
+      CRM write). A named human must approve; returns APPROVED, REJECTED or PENDING. Never assume it ran.
+    input_schema:
+      type: object
+      properties:
+        action: {type: string}
+        target: {type: string}
+        justification: {type: string}
+      required: [action, target, justification]
+  escalate_to_human:
+    mutating: false
+    description: Hand a question the knowledge base cannot answer to the owning team's queue.
+    input_schema:
+      type: object
+      properties:
+        team: {type: string, enum: [platform-architecture-board, security-office, finops]}
+        question: {type: string}
+      required: [team, question]
+
+task:
+  template: |
+    Question from {requester}:
+    {question}
+
+    Follow your delegation order and reply in the required format.

@@ -1,0 +1,50 @@
+{
+  "TrustPolicy": {
+    "Version": "2012-10-17",
+    "Statement": [
+      {
+        "Effect": "Allow",
+        "Principal": {
+          "Service": "bedrock.amazonaws.com"
+        },
+        "Action": "sts:AssumeRole",
+        "Condition": {
+          "StringEquals": {
+            "aws:SourceAccount": "${ACCOUNT_ID}"
+          }
+        }
+      }
+    ]
+  },
+  "RoleTags": {
+    "ManagedAgentsExecutionRole": "enabled"
+  },
+  "PermissionsPolicy": {
+    "Version": "2012-10-17",
+    "Statement": [
+      {
+        "Sid": "InvokeOnlyTheMeshModels",
+        "Effect": "Allow",
+        "Action": [
+          "bedrock:InvokeModel",
+          "bedrock:InvokeModelWithResponseStream"
+        ],
+        "Resource": [
+          "arn:aws:bedrock:${REGION}:${ACCOUNT_ID}:inference-profile/eu.anthropic.claude-sonnet-5-5",
+          "arn:aws:bedrock:${REGION}:${ACCOUNT_ID}:inference-profile/eu.anthropic.claude-haiku-5-5",
+          "arn:aws:bedrock:eu-*::foundation-model/anthropic.claude-sonnet-5-5",
+          "arn:aws:bedrock:eu-*::foundation-model/anthropic.claude-haiku-5-5"
+        ]
+      },
+      {
+        "Sid": "UseTheToolRunnerRuntime",
+        "Effect": "Allow",
+        "Action": [
+          "bedrock-agentcore:InvokeAgentRuntime",
+          "bedrock-agentcore:StopRuntimeSession"
+        ],
+        "Resource": "arn:aws:bedrock-agentcore:${REGION}:${ACCOUNT_ID}:runtime/${RUNTIME_ID}*"
+      }
+    ]
+  }
+}

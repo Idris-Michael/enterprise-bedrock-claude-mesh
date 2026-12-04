@@ -1,0 +1,59 @@
+[project]
+name = "enterprise-bedrock-claude-mesh"
+version = "0.1.0"
+description = "Claude Managed Agents on Amazon Bedrock: a coordinator with Researcher, Builder and Gauntlet Critic subagents, sharing one Bedrock Knowledge Base with Claude Code over MCP, behind evals and a human approval gate."
+readme = "README.md"
+authors = [{ name = "Idris-Michael Bakare", email = "idris@severusconnects.com" }]
+license = "MIT"
+requires-python = ">=3.12"
+dependencies = [
+    "boto3>=1.40",
+    "httpx>=0.28",
+    "mcp>=2.3",
+    "pyyaml>=6.0",
+]
+
+[project.scripts]
+mesh = "hermes_bedrock.main:main"
+
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/hermes_bedrock", "src/bedrock_managed_agent"]
+
+[dependency-groups]
+dev = [
+    "mypy>=1.18",
+    "pytest>=8.4",
+    "pytest-cov>=7.0",
+    "ruff>=0.14",
+    "types-pyyaml>=6.0",
+]
+
+[tool.ruff]
+line-length = 110
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "S", "SIM", "RUF"]
+ignore = ["S101"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S105", "S106", "E501"]
+"evals/**" = ["T201"]
+"bench/**" = ["T201", "E501"]
+
+[tool.mypy]
+strict = true
+packages = ["hermes_bedrock", "bedrock_managed_agent"]
+mypy_path = "src"
+
+[[tool.mypy.overrides]]
+module = ["boto3.*", "botocore.*"]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--cov=hermes_bedrock --cov=bedrock_managed_agent --cov-report=term-missing --cov-fail-under=80"

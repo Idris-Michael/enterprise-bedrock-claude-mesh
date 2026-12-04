@@ -1,0 +1,35 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ManageMeshAgentsAndSessions",
+      "Effect": "Allow",
+      "Action": [
+        "bedrock:CreateAnthropicAgent",
+        "bedrock:UpdateAnthropicAgent",
+        "bedrock:CreateAnthropicSession",
+        "bedrock:UpdateAnthropicSession",
+        "bedrock:Get*Anthropic*",
+        "bedrock:List*Anthropic*"
+      ],
+      "Resource": "arn:aws:bedrock:${REGION}:${ACCOUNT_ID}:project/*"
+    },
+    {
+      "Sid": "PassOnlyTheSessionRoleToBedrock",
+      "Effect": "Allow",
+      "Action": "iam:PassRole",
+      "Resource": "arn:aws:iam::${ACCOUNT_ID}:role/mesh-session-role",
+      "Condition": {
+        "StringEquals": {
+          "iam:PassedToService": "bedrock.amazonaws.com"
+        }
+      }
+    },
+    {
+      "Sid": "CallerNeverOpensToolRunnerConnections",
+      "Effect": "Deny",
+      "Action": "bedrock:CreateAnthropicSessionConnection",
+      "Resource": "*"
+    }
+  ]
+}

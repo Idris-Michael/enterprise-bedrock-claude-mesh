@@ -1,0 +1,41 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "DiscoverTaggedKnowledgeBases",
+      "Effect": "Allow",
+      "Action": [
+        "bedrock:ListKnowledgeBases",
+        "bedrock:ListDataSources",
+        "bedrock:GetKnowledgeBase",
+        "bedrock:ListTagsForResource"
+      ],
+      "Resource": "arn:aws:bedrock:${REGION}:${ACCOUNT_ID}:knowledge-base/${KB_ID}"
+    },
+    {
+      "Sid": "RetrieveFromTheSharedKnowledgeBase",
+      "Effect": "Allow",
+      "Action": [
+        "bedrock:Retrieve"
+      ],
+      "Resource": "arn:aws:bedrock:${REGION}:${ACCOUNT_ID}:knowledge-base/${KB_ID}"
+    },
+    {
+      "Sid": "OptionalReranking",
+      "Effect": "Allow",
+      "Action": [
+        "bedrock:Rerank",
+        "bedrock:InvokeModel"
+      ],
+      "Resource": "arn:aws:bedrock:${REGION}::foundation-model/amazon.rerank-v1:0"
+    },
+    {
+      "Sid": "ApplyTheMeshGuardrail",
+      "Effect": "Allow",
+      "Action": [
+        "bedrock:ApplyGuardrail"
+      ],
+      "Resource": "arn:aws:bedrock:${REGION}:${ACCOUNT_ID}:guardrail/${GUARDRAIL_ID}"
+    }
+  ]
+}

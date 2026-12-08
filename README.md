@@ -1,5 +1,9 @@
 # enterprise-bedrock-claude-mesh
 
+![Ecosystem: Enterprise (Bedrock / Azure / Copilot)](https://img.shields.io/badge/ecosystem-Enterprise%20%28Bedrock%20%2F%20Azure%20%2F%20Copilot%29-232F3E)
+
+> **Sandbox mode:** Yes. `MESH_OFFLINE=1` (the default) uses an in-memory fake, so no AWS account is needed.
+
 A coordinator agent and three subagents (Researcher, Builder, Gauntlet Critic) on **Claude Managed Agents for Amazon Bedrock**, reading the same Bedrock Knowledge Base that Claude Code reads over MCP. Every state change an agent proposes waits for a named human. A golden-set eval gates CI.
 
 Built for a fictional company, Northwind Freight; the knowledge base is two short policy documents in `infra/kb-seed-docs/`.
